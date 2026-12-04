@@ -51,9 +51,11 @@ async function request(path, options) {
       412: 'The active tenant changed. Reopen Tooling.',
       429: 'Too many requests. Wait a moment and try again.'
     };
-    const message = messages[response.status] || 'The service is unavailable. Try again later.';
+    const disabled = response.status === 503 && (await response.json().catch(() => null))?.state === 'S3_DISABLED';
+    const message = disabled ? 'Evidence uploads are disabled for this installation.'
+      : messages[response.status] || 'The service is unavailable. Try again later.';
     if (response.status === 401 || response.status === 412) endSession(message);
-    throw Object.assign(Error(message), { status: response.status });
+    throw Object.assign(Error(message), { status: response.status, disabled });
   }
   try { return await response.json(); } catch { throw Error('The service returned an unreadable response.'); }
 }
@@ -120,7 +122,9 @@ function renderTool(tool) {
   status('tool-heading', tool.description || 'Tool details');
   status('units', '(' + tool.unitSystem + ')');
   byId('writes').hidden = page.dataset.toolingWrite !== 'true';
-  byId('upload').hidden = page.dataset.attachmentWrite !== 'true';
+  const uploadDisabled = page.dataset.uploadDisabled === 'true';
+  byId('upload-disabled').hidden = !uploadDisabled || page.dataset.attachmentWrite !== 'true';
+  byId('upload').hidden = uploadDisabled || page.dataset.attachmentWrite !== 'true';
 }
 
 async function loadEvidence(path, id, cursor) {
@@ -238,10 +242,10 @@ function mutation(formId, action) {
       if (current) status('status', 'Saved.');
     } catch (error) {
       if (staleSession) return;
-      const ambiguous = sent && (!error.status || error.status >= 500);
+      const ambiguous = sent && !error.disabled && (!error.status || error.status >= 500);
       if (ambiguous && formId === 'rotate') uncertainRotation = true;
       if ((ambiguous || error.status === 409) && formId === 'regrind') regrindVersion ??= tool.version;
-      if (formId === 'upload' && !ambiguous && !retryingUpload) uploadAttempt = undefined;
+      if (formId === 'upload' && (error.disabled || (!ambiguous && !retryingUpload))) uploadAttempt = undefined;
       await select(tool);
       if (staleSession) return;
       byId('review-regrind').hidden = regrindVersion === undefined || !current;

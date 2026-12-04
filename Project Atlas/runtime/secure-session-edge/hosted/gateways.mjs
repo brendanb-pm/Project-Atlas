@@ -15,14 +15,26 @@ async function bounded(stream, limit) {
   return Buffer.concat(chunks, total);
 }
 
-export async function createGateways(settings) {
-  const endpoint = new URL(settings.ai.endpoint);
-  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || !settings.storageRegion) {
-    throw new Error('Provider configuration is invalid');
+export async function createGateways(settings, readSecret = secret) {
+  const { s3Enabled = true, aiEnabled = true } = settings.integrations ?? {};
+  if (typeof s3Enabled !== 'boolean' || typeof aiEnabled !== 'boolean') throw new Error('Invalid integration flags.');
+  return {
+    storageGateway: s3Enabled ? await createStorageGateway(settings, readSecret) : null,
+    aiGateway: aiEnabled ? await createAiGateway(settings, readSecret) : null
+  };
+}
+
+async function createStorageGateway(settings, readSecret) {
+  if (!settings.storageBucket?.startsWith('atlas-mos140c-acceptance-') || !settings.storageRegion) {
+    throw new Error('Dedicated S3 configuration is required');
+  }
+  const credentials = JSON.parse(await readSecret('s3-credentials-json'));
+  if (![credentials?.accessKeyId, credentials?.secretAccessKey].every((value) => typeof value === 'string' && value.trim())) {
+    throw new Error('S3 credentials are invalid.');
   }
   const s3 = new S3Client({
     region: settings.storageRegion,
-    credentials: JSON.parse(await secret('s3-credentials-json'))
+    credentials
   });
   function object(bucket, key) {
     if (bucket !== settings.storageBucket || !/^[a-f0-9]{20}\/ATTACH-[a-f0-9-]{36}$/i.test(key)) {
@@ -30,7 +42,7 @@ export async function createGateways(settings) {
     }
     return { Bucket: bucket, Key: key };
   }
-  const storageGateway = {
+  return {
     putObject: ({ bucket, key, body, contentType, checksumSha256 }) => s3.send(new PutObjectCommand({
       ...object(bucket, key), Body: body, ContentType: contentType,
       ChecksumSHA256: Buffer.from(checksumSha256, 'hex').toString('base64')
@@ -44,8 +56,13 @@ export async function createGateways(settings) {
       abortSignal: AbortSignal.timeout(20_000)
     })
   };
-  const token = await secret('ai-gateway-token');
-  const aiGateway = {
+}
+
+async function createAiGateway(settings, readSecret) {
+  const endpoint = new URL(settings.ai.endpoint);
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) throw new Error('AI gateway endpoint is invalid.');
+  const token = await readSecret('ai-gateway-token');
+  return {
     async extract(request) {
       try {
         const body = JSON.stringify({ ...request, evidence: request.evidence.map(({ body, ...item }) =>
@@ -63,5 +80,4 @@ export async function createGateways(settings) {
       }
     }
   };
-  return { storageGateway, aiGateway };
 }

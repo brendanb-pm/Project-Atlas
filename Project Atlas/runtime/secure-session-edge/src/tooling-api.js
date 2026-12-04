@@ -9,11 +9,22 @@ const header = (request, name, maximum = 256, required = false) => { const value
 /** Fixed, allow-listed route table. It exposes service contracts, never SQL,
  * tenant selection, user selection, or client-provided capabilities. */
 export class ToolingProtectedApi {
-  constructor({ tooling, attachments = null, ai = null, reviews = null } = {}) {
+  constructor({ tooling, attachments = null, ai = null, reviews = null, s3Disabled = false, aiDisabled = false } = {}) {
     if (!tooling) throw new Error('Tooling API requires the canonical tooling service.');
     this.tooling = tooling; this.attachments = attachments; this.ai = ai; this.reviews = reviews;
+    this.s3Disabled = s3Disabled; this.aiDisabled = aiDisabled;
   }
   match(method, url) {
+    const route = this.route(method, url);
+    if (!route) return null;
+    if (this.aiDisabled && route.operation.startsWith('TOOLING_AI_')) return { ...route, unavailable: 'AI_DISABLED' };
+    if (this.s3Disabled && ['TOOLING_ATTACHMENT_UPLOAD', 'TOOLING_ATTACHMENT_ARCHIVE'].includes(route.operation)) {
+      return { ...route, unavailable: 'S3_DISABLED' };
+    }
+    return route;
+  }
+
+  route(method, url) {
     const path = url.pathname;
     if (method === 'POST' && path === '/api/tooling/tool-types') return mutation('TOOLING_TYPE_CREATE', 'TOOLING_WRITE', (c, b) => this.tooling.createToolType(c, b), 201);
     if (method === 'POST' && path === '/api/tooling/tools') return mutation('TOOLING_INSTANCE_CREATE', 'TOOLING_WRITE', (c, b) => this.tooling.registerToolInstance(c, b), 201);
@@ -39,17 +50,17 @@ export class ToolingProtectedApi {
     match = path.match(new RegExp(`^/api/tooling/attachments/(${ID})$`));
     if (match && method === 'PATCH' && this.attachments) return mutation('TOOLING_ATTACHMENT_UPDATE', 'ATTACHMENT_WRITE', (c, b) => this.attachments.updateMetadata(c, { ...b, attachmentId: decode(match[1]) }));
     if (match && method === 'DELETE' && this.attachments) return mutation('TOOLING_ATTACHMENT_ARCHIVE', 'ATTACHMENT_WRITE', (c, b) => this.attachments.archive(c, { ...b, attachmentId: decode(match[1]) }));
-    if (method === 'POST' && path === '/api/tooling/ai/jobs' && this.ai) return mutation('TOOLING_AI_REQUEST', 'AI_PROCESS', (c, b) => this.ai.request(c, b), 202);
+    if (method === 'POST' && path === '/api/tooling/ai/jobs' && (this.ai || this.aiDisabled)) return mutation('TOOLING_AI_REQUEST', 'AI_PROCESS', (c, b) => this.ai.request(c, b), 202);
     match = path.match(new RegExp(`^/api/tooling/ai/jobs/(${ID})$`));
-    if (match && method === 'GET' && this.ai) return read('TOOLING_AI_GET', 'AI_PROCESS_READ', (c) => this.ai.get(c, decode(match[1])));
-    if (match && method === 'POST' && this.ai) return mutation('TOOLING_AI_RETRY', 'AI_PROCESS', (c) => this.ai.retry(c, decode(match[1])), 202);
+    if (match && method === 'GET' && (this.ai || this.aiDisabled)) return read('TOOLING_AI_GET', 'AI_PROCESS_READ', (c) => this.ai.get(c, decode(match[1])));
+    if (match && method === 'POST' && (this.ai || this.aiDisabled)) return mutation('TOOLING_AI_RETRY', 'AI_PROCESS', (c) => this.ai.retry(c, decode(match[1])), 202);
     match = path.match(new RegExp(`^/api/tooling/ai/jobs/(${ID})/reviews$`));
-    if (match && method === 'POST' && this.reviews) return mutation('TOOLING_AI_REVIEW_BEGIN', 'AI_PROCESS_READ', (c, b) => this.reviews.begin(c, { ...b, processingJobId: decode(match[1]) }), 201);
+    if (match && method === 'POST' && (this.reviews || this.aiDisabled)) return mutation('TOOLING_AI_REVIEW_BEGIN', 'AI_PROCESS_READ', (c, b) => this.reviews.begin(c, { ...b, processingJobId: decode(match[1]) }), 201);
     match = path.match(new RegExp(`^/api/tooling/ai/reviews/(${ID})$`));
-    if (match && method === 'GET' && this.reviews) return read('TOOLING_AI_REVIEW_GET', 'AI_PROCESS_READ', (c) => this.reviews.get(c, decode(match[1])));
-    if (match && method === 'POST' && this.reviews) return mutation('TOOLING_AI_REVIEW_DECIDE', 'AI_PROCESS_READ', (c, b) => this.reviews.decide(c, { ...b, reviewSessionId: decode(match[1]) }));
+    if (match && method === 'GET' && (this.reviews || this.aiDisabled)) return read('TOOLING_AI_REVIEW_GET', 'AI_PROCESS_READ', (c) => this.reviews.get(c, decode(match[1])));
+    if (match && method === 'POST' && (this.reviews || this.aiDisabled)) return mutation('TOOLING_AI_REVIEW_DECIDE', 'AI_PROCESS_READ', (c, b) => this.reviews.decide(c, { ...b, reviewSessionId: decode(match[1]) }));
     match = path.match(new RegExp(`^/api/tooling/ai/reviews/(${ID})/commit$`));
-    if (match && method === 'POST' && this.reviews) return mutation('TOOLING_AI_REVIEW_COMMIT', 'TOOLING_WRITE', (c, b) => this.reviews.commitTooling(c, { ...b, reviewSessionId: decode(match[1]) }));
+    if (match && method === 'POST' && (this.reviews || this.aiDisabled)) return mutation('TOOLING_AI_REVIEW_COMMIT', 'TOOLING_WRITE', (c, b) => this.reviews.commitTooling(c, { ...b, reviewSessionId: decode(match[1]) }));
     return null;
   }
 }

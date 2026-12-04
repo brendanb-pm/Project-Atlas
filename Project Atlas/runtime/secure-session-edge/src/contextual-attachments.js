@@ -59,10 +59,11 @@ export class InMemoryObjectStorageAdapter {
 }
 
 export class ContextualAttachmentService {
-  constructor({ repository, storage, clock = () => new Date(), uuid = randomUUID } = {}) { if (!repository || !storage) throw new Error('Attachment repository and object storage are required.'); this.repository = repository; this.storage = storage; this.clock = clock; this.uuid = uuid; }
+  constructor({ repository, storage, storageEnabled = true, clock = () => new Date(), uuid = randomUUID } = {}) { if (!repository || (!storage && storageEnabled)) throw new Error('Attachment repository and object storage are required.'); this.repository = repository; this.storage = storage; this.clock = clock; this.uuid = uuid; }
 
   async upload(context, input) {
     const s = scope(context, 'ATTACHMENT_WRITE');
+    if (!this.storage) throw errors.integrationDisabled('S3_DISABLED');
     const p = parent(input);
     const fileName = text(input.fileName, 240, true);
     const mediaType = text(input.mediaType, 160, true)?.toLowerCase();
@@ -97,7 +98,7 @@ export class ContextualAttachmentService {
 
   list(context, input) { const s = scope(context, 'ATTACHMENT_READ'); const p = parent(input); const limit = integer(input.limit ?? 25, 1, MAX_LIMIT); const cursor = input.cursor ? text(input.cursor, 300, true) : null; return this.repository.list(s, { ...p, limit, cursor }); }
   updateMetadata(context, input) { const s = scope(context, 'ATTACHMENT_WRITE'); return this.repository.updateMetadata(s, canonical(input.attachmentId, 'ATTACH-'), integer(input.expectedVersion, 1, 2147483647), { category: ATTACHMENT_CATEGORIES.includes(input.category) ? input.category : (() => { throw errors.invalidInput(); })(), description: text(input.description, 1000), eventId: `ATTACH-EVT-${this.uuid()}`, occurredAt: this.clock().toISOString() }); }
-  async archive(context, input) { const s = scope(context, 'ATTACHMENT_WRITE'); const attachmentId = canonical(input.attachmentId, 'ATTACH-'); const row = await this.repository.archive(s, attachmentId, integer(input.expectedVersion, 1, 2147483647), { eventId: `ATTACH-EVT-${this.uuid()}`, occurredAt: this.clock().toISOString() }); try { await this.storage.remove({ storageReference: row.storage_reference }); } catch { /* archived metadata remains authoritative; cleanup is retryable operational work */ } return row; }
+  async archive(context, input) { const s = scope(context, 'ATTACHMENT_WRITE'); if (!this.storage) throw errors.integrationDisabled('S3_DISABLED'); const attachmentId = canonical(input.attachmentId, 'ATTACH-'); const row = await this.repository.archive(s, attachmentId, integer(input.expectedVersion, 1, 2147483647), { eventId: `ATTACH-EVT-${this.uuid()}`, occurredAt: this.clock().toISOString() }); try { await this.storage.remove({ storageReference: row.storage_reference }); } catch { /* archived metadata remains authoritative; cleanup is retryable operational work */ } return row; }
 }
 
 const PARENT_COLUMNS = Object.freeze({ TOOL_INSTANCE: 'tool_instance_id', TOOL_ASSEMBLY: 'tool_assembly_id', PURCHASE_REQUEST: 'purchase_request_id', JOB: 'job_id', JOB_OPERATION: 'job_operation_id' });

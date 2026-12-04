@@ -34,3 +34,19 @@ test('malformed and oversized attachment evidence fails safely without altering 
 test('schema validation marks invalid values and preserves conflicting claims',()=>{const evidence={type:'TEXT',reference:'TEXT:hash'},at='2026-09-03T20:00:00Z';const invalid=validateProviderOutput(TOOLING_LABEL_SCHEMA,{proposals:[{fieldKey:'Condition',state:'EXTRACTED',value:'INVENTED'}]},evidence,at,uuid);assert.equal(invalid.proposals.find(x=>x.fieldKey==='Condition').state,'INVALID');const conflicting=validateProviderOutput(TOOLING_LABEL_SCHEMA,{proposals:[{fieldKey:'ActualMeasuredDiameter',state:'EXTRACTED',value:0.4975},{fieldKey:'ActualMeasuredDiameter',state:'EXTRACTED',value:0.496}]},evidence,at,uuid);assert.equal(conflicting.proposals.filter(x=>x.fieldKey==='ActualMeasuredDiameter').every(x=>x.state==='CONFLICTING'),true);assert.equal(conflicting.proposals.find(x=>x.fieldKey==='NominalDiameter').state,'NOT_FOUND');assert.throws(()=>new ExtractionSchemaRegistry([{id:'BAD',version:1,fields:[{key:'x',type:'ENUM',values:[]}]}]));});
 
 test('processing gate bounds user, tenant and concurrent provider consumption',()=>{const gate=new BoundedAiProcessingGate({clock:()=>new Date('2026-09-03T20:00:00Z'),perUser:1,perTenant:2,concurrency:1,windowMs:60000}),release=gate.acquire({tenantId:'T',userId:'U'});assert.throws(()=>gate.acquire({tenantId:'T',userId:'V'}),e=>e.code==='AI_CONCURRENCY_LIMIT');release();assert.throws(()=>gate.acquire({tenantId:'T',userId:'U'}),e=>e.code==='AI_RATE_LIMITED');});
+
+test('AI without object storage still processes text and rejects attachment-backed mutations', async (t) => {
+  const f = await fixture({ withAttachment: true });
+  t.after(() => f.close());
+  const textOnly = new AiProcessingService({
+    repository: f.repository, storageEnabled: false, provider: new DeterministicAiProvider()
+  });
+  const evidence = await f.service.request(CONTEXT, request({ attachmentId: ATTACH, idempotencyKey: 'existing' }));
+  for (const sourceText of ['', 'Combined evidence']) {
+    await assert.rejects(textOnly.request(CONTEXT, request({ attachmentId: ATTACH, sourceText })), { code: 'S3_DISABLED' });
+  }
+  await assert.rejects(textOnly.retry(CONTEXT, evidence.job.processing_job_id), { code: 'S3_DISABLED' });
+  await assert.rejects(textOnly.reprocess(CONTEXT, evidence.job.processing_job_id, 'new'), { code: 'S3_DISABLED' });
+  assert.equal((await f.app.query('SELECT count(*)::int AS count FROM atlas_ai_processing_jobs')).rows[0].count, 1);
+  assert.equal((await textOnly.request(CONTEXT, request())).job.status, 'COMPLETED');
+});

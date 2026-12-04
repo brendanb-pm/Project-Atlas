@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tooling | Atlas</title>
 <link rel="stylesheet" href="/tooling.css">
-<main data-tooling-write="TOOLING_WRITE_ALLOWED" data-attachment-write="ATTACHMENT_WRITE_ALLOWED" data-tenant="TOOLING_ACTIVE_TENANT">
+<main data-tooling-write="TOOLING_WRITE_ALLOWED" data-attachment-write="ATTACHMENT_WRITE_ALLOWED" data-tenant="TOOLING_ACTIVE_TENANT" data-upload-disabled="ATTACHMENT_UPLOAD_DISABLED">
   <h1>Tooling</h1>
   <form id="search">
     <label for="query">Search by tool ID, description, location or diameter</label>
@@ -22,6 +22,7 @@
       <p id="evidence-status" role="status"></p>
       <ul id="evidence"></ul>
       <button type="button" id="more-evidence" hidden>Load more evidence</button>
+      <p id="upload-disabled" hidden>Evidence uploads are disabled for this installation.</p>
       <form id="upload" hidden>
         <label for="file">Inspection or other evidence file</label>
         <input id="file" name="file" type="file" required>
