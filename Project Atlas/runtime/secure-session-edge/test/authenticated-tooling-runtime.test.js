@@ -22,7 +22,7 @@ const TOOL = 'TOOL-140c0000-0000-4000-8000-000000000002';
 
 function providerConfig() { return { id: 'GOOGLE', enabled: true, clientId: 'google-client', authorizationEndpoint: 'https://google.invalid/authorize', tokenEndpoint: 'https://google.invalid/token', jwksUri: 'https://google.invalid/jwks', redirectUri: `${ORIGIN}/auth/callback`, issuers: ['https://google.issuer.invalid'], scopes: ['openid'] }; }
 
-async function fixture({ rateLimit } = {}) {
+async function fixture({ rateLimit, disabled = false } = {}) {
   const db = newDb({ autoCreateForeignKeyIndices: true, noAstCoverageCheck: true }); const { Pool } = db.adapters.createPg();
   const secretProvider = { getSecret: async () => 'test-only-password' }, base = { environment: 'test', host: 'localhost', database: 'atlas_runtime', user: 'atlas', passwordSecretRef: 'test', tls: { required: false } };
   const app = new PostgresRuntime(await createPostgresRuntimeConfig({ ...base, role: 'APPLICATION' }, { secretProvider }), { PoolCtor: Pool });
@@ -30,20 +30,20 @@ async function fixture({ rateLimit } = {}) {
   await new PostgresMigrationRunner({ runtime: migration, lock: { acquire: async () => async () => {} } }).apply();
   await app.query('INSERT INTO atlas_installation(installation_id,tenant_id) VALUES($1,$2)', ['INSTALL-RUNTIME', TENANT]);
   await app.query('INSERT INTO atlas_users(user_id,display_name,status) VALUES($1,$2,$3)', [USER, 'Runtime Operator', 'ACTIVE']);
-  await app.query('INSERT INTO atlas_tenant_memberships(tenant_id,membership_id,user_id,status,capabilities_json) VALUES($1,$2,$3,$4,$5::jsonb)', [TENANT, 'MEMBERSHIP-RUNTIME', USER, 'ACTIVE', JSON.stringify(['CORE_RECORD_READ', 'TOOLING_READ', 'TOOLING_WRITE', 'ATTACHMENT_READ', 'ATTACHMENT_WRITE'])]);
+  await app.query('INSERT INTO atlas_tenant_memberships(tenant_id,membership_id,user_id,status,capabilities_json) VALUES($1,$2,$3,$4,$5::jsonb)', [TENANT, 'MEMBERSHIP-RUNTIME', USER, 'ACTIVE', JSON.stringify(['CORE_RECORD_READ', 'TOOLING_READ', 'TOOLING_WRITE', 'ATTACHMENT_READ', 'ATTACHMENT_WRITE', 'AI_PROCESS', 'AI_PROCESS_READ'])]);
   await app.query('INSERT INTO atlas_external_identities(external_identity_id,user_id,provider,issuer,subject,status) VALUES($1,$2,$3,$4,$5,$6)', ['IDENTITY-RUNTIME', USER, 'GOOGLE', 'https://google.issuer.invalid', 'runtime-subject', 'ACTIVE']);
   const config = providerConfig(), provider = new TestOidcProvider(config), authority = new PostgresAtlasAuthority({ runtime: app, entitlement: async () => true });
   const tooling = new ToolingTraceabilityService({ repository: new PostgresToolingRepository({ runtime: app }) });
   const storage = new ObjectStorageRouter({ provider: 'TEST', adapters: { TEST: new InMemoryObjectStorageAdapter() } });
-  const attachments = new ContextualAttachmentService({ repository: new PostgresContextualAttachmentRepository({ runtime: app }), storage });
+  const attachments = new ContextualAttachmentService({ repository: new PostgresContextualAttachmentRepository({ runtime: app }), storage: disabled ? null : storage, storageEnabled: !disabled });
   // These tests compress a manual workflow. Advance the clock between requests;
   // the dedicated limiter suite checks actual burst and sustained budgets.
   let simulatedTime = Date.now();
-  const edge = createTenantEdge({ config: { environment: 'preproduction', origin: ORIGIN, sessionStoreKind: 'postgresql', allowedRoutes: ['tooling'], providers: { GOOGLE: config }, rateLimit }, providers: { GOOGLE: provider }, authority, sessionStore: new PostgresSessionStore({ runtime: app }), attemptStore: new PostgresAuthAttemptStore({ runtime: app }), protectedApi: new ToolingProtectedApi({ tooling, attachments }), clock: () => new Date(simulatedTime) });
+  const edge = createTenantEdge({ config: { environment: 'preproduction', origin: ORIGIN, sessionStoreKind: 'postgresql', allowedRoutes: ['tooling'], providers: { GOOGLE: config }, rateLimit }, providers: { GOOGLE: provider }, authority, sessionStore: new PostgresSessionStore({ runtime: app }), attemptStore: new PostgresAuthAttemptStore({ runtime: app }), protectedApi: new ToolingProtectedApi({ tooling, attachments, s3Disabled: disabled, aiDisabled: disabled }), readiness: { readiness: async () => ({ status: 'READY' }) }, integrationStatus: disabled ? { s3: 'DISABLED', ai: 'DISABLED' } : null, clock: () => new Date(simulatedTime) });
   const server = createHttpServer(edge);
   // The test browser uses loopback HTTP. Bridge only its exact Origin in this test fixture.
   server.prependListener('request', (request) => {
-    simulatedTime += 1000;
+    simulatedTime += disabled ? 61_000 : 1000;
     if (request.headers.origin === `http://127.0.0.1:${server.address().port}`) request.headers.origin = ORIGIN;
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -99,6 +99,39 @@ test('tooling API enforces CSRF, current capability and durable callback replay 
   const started = await f.request('/auth/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'GOOGLE', intendedRoute: 'tooling' }) }); const state = new URL(started.body.authorizationUrl).searchParams.get('state'), nonce = new URL(started.body.authorizationUrl).searchParams.get('nonce'); f.provider.claimsByCode.replay = { signatureVerified: true, iss: 'https://google.issuer.invalid', aud: 'google-client', sub: 'runtime-subject', nonce, exp: Math.floor(Date.now() / 1000) + 600 };
   assert.equal((await f.request(`/auth/callback?state=${state}&code=replay`)).response.status, 200); assert.equal((await f.request(`/auth/callback?state=${state}&code=replay`)).response.status, 400);
   await f.close();
+});
+
+test('disabled integrations preserve authorization and reject before domain writes', async (t) => {
+  const f = await fixture({ disabled: true });
+  t.after(() => f.close());
+  const upload = `/api/tooling/tools/${TOOL}/attachments`;
+  const jobs = '/api/tooling/ai/jobs';
+  assert.equal((await f.request(upload, { method: 'POST' })).response.status, 401);
+  const login = await authenticate(f);
+  assert.equal(login.body.state, 'SIGNED_IN');
+  assert.deepEqual((await f.request('/ready')).body, { status: 'READY', integrations: { s3: 'DISABLED', ai: 'DISABLED' } });
+  assert.match((await f.request('/tooling')).body, /data-upload-disabled="true"/);
+  const headers = { 'x-atlas-csrf': login.body.csrfToken };
+  assert.equal((await f.request(jobs, { method: 'POST' })).response.status, 403);
+  assert.equal((await f.request(upload, { method: 'POST', headers: { ...headers, 'x-atlas-tooling-tenant': 'OTHER' } })).response.status, 412);
+  for (const [path, method, state] of [
+    [upload, 'POST', 'S3_DISABLED'],
+    ['/api/tooling/attachments/ATTACH-TEST', 'DELETE', 'S3_DISABLED'],
+    [jobs, 'POST', 'AI_DISABLED'],
+    [jobs + '/AI-JOB-TEST', 'GET', 'AI_DISABLED'],
+    [jobs + '/AI-JOB-TEST', 'POST', 'AI_DISABLED'],
+    ['/api/tooling/ai/reviews/AI-REVIEW-TEST/commit', 'POST', 'AI_DISABLED']
+  ]) {
+    const result = await f.request(path, { method, headers });
+    assert.equal(result.response.status, 503);
+    assert.equal(result.body.state, state);
+  }
+  assert.equal((await f.request('/api/tooling/tools')).response.status, 200);
+  for (const table of ['atlas_contextual_attachments', 'atlas_contextual_attachment_events', 'atlas_ai_processing_jobs', 'atlas_ai_processing_events']) {
+    assert.equal((await f.app.query(`SELECT count(*)::int AS count FROM ${table}`)).rows[0].count, 0);
+  }
+  await f.app.query('UPDATE atlas_tenant_memberships SET capabilities_json=$2::jsonb WHERE tenant_id=$1', [TENANT, JSON.stringify(['TOOLING_READ'])]);
+  assert.equal((await f.request(jobs, { method: 'POST', headers })).response.status, 403);
 });
 
 test('hosted Tooling supports keyboard selection, evidence, regrind and locator persistence', {

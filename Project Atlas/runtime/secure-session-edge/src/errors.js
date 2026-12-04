@@ -15,6 +15,7 @@ export const errors = {
   accessUnavailable: () => new EdgeError('ACCESS_UNAVAILABLE', 'Access is unavailable.', 403),
   csrf: () => new EdgeError('INVALID_CSRF', 'This action could not be completed. Try again.', 403),
   invalidCallback: () => new EdgeError('INVALID_CALLBACK', 'Sign-in could not be completed. Try again.', 400),
+  integrationDisabled: (code) => new EdgeError(code, 'This integration is disabled for this installation.', 503),
   providerUnavailable: () => new EdgeError('PROVIDER_UNAVAILABLE', 'This sign-in provider is temporarily unavailable.', 503),
   sessionStoreUnavailable: () => new EdgeError('SESSION_STORE_UNAVAILABLE', 'Sign-in is temporarily unavailable. Try again.', 503),
   entitlementUnavailable: () => new EdgeError('ENTITLEMENT_UNAVAILABLE', 'Access is temporarily unavailable. Try again.', 503),

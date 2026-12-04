@@ -21,9 +21,14 @@ export class PostgresSecurityAuditSink {
 
 /** Production composition root. Every dependency is server/install controlled;
  * no browser value can select the tenant, provider, database, or capability set. */
-export async function createAuthenticatedTenantRuntime({ edgeConfig, oidcProviders, database, secretProvider, entitlement, storage, aiProvider, PoolCtor, log, clock } = {}) {
+export async function createAuthenticatedTenantRuntime({ edgeConfig, oidcProviders, database, secretProvider, entitlement, storage, aiProvider, integrations = {}, PoolCtor, log, clock } = {}) {
   if (!edgeConfig || edgeConfig.environment !== 'production') throw new Error('Authenticated tenant runtime requires production configuration.');
-  if (!storage || storage.provider === 'TEST' || !aiProvider || aiProvider.isTestAdapter) throw new Error('Production attachment and AI providers must be server configured.');
+  const s3Disabled = integrations.s3Enabled === false;
+  const aiDisabled = integrations.aiEnabled === false;
+  if (storage?.provider === 'TEST' || aiProvider?.isTestAdapter ||
+      (s3Disabled ? Boolean(storage) : !storage) || (aiDisabled ? Boolean(aiProvider) : !aiProvider)) {
+    throw new Error('Production attachment and AI providers must match the server configuration.');
+  }
   if (!database || database.provider !== 'POSTGRESQL') throw new Error('PostgreSQL provider selection is unavailable.');
   const application = database.application || {};
   const applicationConfig = await createPostgresRuntimeConfig({ ...database, ...application, user: application.user || database.applicationUser || database.user, passwordSecretRef: application.passwordSecretRef || database.applicationPasswordSecretRef || database.passwordSecretRef, role: 'APPLICATION' }, { secretProvider });
@@ -38,13 +43,14 @@ export async function createAuthenticatedTenantRuntime({ edgeConfig, oidcProvide
   const attemptStore = new PostgresAuthAttemptStore({ runtime: foundation.runtime, clock });
   const toolingRepository = new PostgresToolingRepository({ runtime: foundation.runtime });
   const tooling = new ToolingTraceabilityService({ repository: toolingRepository, clock });
-  const attachments = new ContextualAttachmentService({ repository: new PostgresContextualAttachmentRepository({ runtime: foundation.runtime }), storage, clock });
-  const ai = new AiProcessingService({ repository: new PostgresAiProcessingRepository({ runtime: foundation.runtime }), storage, provider: aiProvider, clock });
-  const reviews = new AiHumanReviewService({ repository: new PostgresAiHumanReviewRepository({ runtime: foundation.runtime }), toolingService: tooling, clock });
-  const protectedApi = new ToolingProtectedApi({ tooling, attachments, ai, reviews });
+  const attachments = new ContextualAttachmentService({ repository: new PostgresContextualAttachmentRepository({ runtime: foundation.runtime }), storage, storageEnabled: !s3Disabled, clock });
+  const ai = aiDisabled ? null : new AiProcessingService({ repository: new PostgresAiProcessingRepository({ runtime: foundation.runtime }), storage, storageEnabled: !s3Disabled, provider: aiProvider, clock });
+  const reviews = aiDisabled ? null : new AiHumanReviewService({ repository: new PostgresAiHumanReviewRepository({ runtime: foundation.runtime }), toolingService: tooling, clock });
+  const protectedApi = new ToolingProtectedApi({ tooling, attachments, ai, reviews, s3Disabled, aiDisabled });
   const audit = new PostgresSecurityAuditSink({ runtime: foundation.runtime, clock });
   const edge = createTenantEdge({ config: edgeConfig, providers: oidcProviders, authority,
     sessionStore: foundation.sessions, attemptStore, protectedApi, readiness: foundation.readiness,
-    workOrderRuntime: foundation.runtime, audit, clock, onThrottle: log });
+    workOrderRuntime: foundation.runtime, audit, clock, onThrottle: log,
+    integrationStatus: s3Disabled || aiDisabled ? { s3: s3Disabled ? 'DISABLED' : 'CONFIGURED', ai: aiDisabled ? 'DISABLED' : 'CONFIGURED' } : null });
   return Object.freeze({ edge, foundation, services: Object.freeze({ tooling, attachments, ai, reviews }), createServer: () => createHttpServer(edge), async close() { await foundation.close(); } });
 }

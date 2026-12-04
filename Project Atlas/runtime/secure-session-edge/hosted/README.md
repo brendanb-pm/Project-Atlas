@@ -14,6 +14,8 @@ Use a dedicated, short-lived Linux VM with Docker Compose. Only Caddy publishes 
 
 Use separate host directories outside the checkout. Mount files read-only and restrict them to the host operator and container UID 1000. Prepare `settings-json` from the example in each directory. Both directories need their own `database-password` and `database-ca` PEM. The migration directory also needs `oidc-subjects-json`, a two-element JSON array ordered editor then reader. The runtime directory additionally needs `oidc-client-secret`, `s3-credentials-json` with AWS SDK credential keys, and `ai-gateway-token`. None of these files belong in Git, the Docker build context, or logs.
 
+For a core-only hosted run, explicitly set `"integrations": {"s3Enabled": false, "aiEnabled": false}` in the runtime `settings-json`. Omitted flags retain the existing enabled behavior. Disabled providers require no provider credentials. Upload and archive return HTTP 503 with `S3_DISABLED`, while authorized attachment metadata remains available. AI job and review routes return HTTP 503 with `AI_DISABLED`. If only S3 is disabled, AI text processing is available but attachment-backed processing is unavailable. `/ready` reports deliberately disabled integrations without revealing credentials. Entra configuration and credentials remain mandatory. These modes leave S3 and AI acceptance gates open.
+
 Set `ACCEPTANCE_HOST`, `ACCEPTANCE_RUNTIME_CONFIG`, and `ACCEPTANCE_MIGRATION_CONFIG`. Then from the runtime directory:
 
 ```sh

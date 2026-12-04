@@ -46,7 +46,7 @@ export class SlidingRateLimiter {
   }
 }
 
-export function createTenantEdge({ config: rawConfig, providers, authority, sessionStore, attemptStore, protectedApi = null, readiness = null, workOrderRuntime, audit = new MemoryAuditSink(), clock = () => new Date(), limiter, onThrottle } = {}) {
+export function createTenantEdge({ config: rawConfig, providers, authority, sessionStore, attemptStore, protectedApi = null, readiness = null, workOrderRuntime, audit = new MemoryAuditSink(), clock = () => new Date(), limiter, onThrottle, integrationStatus = null } = {}) {
   const config = createEdgeConfig(rawConfig);
   if (!authority || !providers) throw new Error('Secure-session edge dependencies are required.');
   if (config.production && Object.values(providers).some((provider) => provider?.isTestAdapter === true)) throw new Error('Test providers cannot be selected in production.');
@@ -64,7 +64,7 @@ export function createTenantEdge({ config: rawConfig, providers, authority, sess
   });
   const dependencies = { config, providers, authority, sessions, attempts: actualAttemptStore, protectedApi, readiness, audit, clock, rateLimiter };
   return { ...dependencies, handler: createHandler({ ...dependencies, workOrders, onThrottle,
-    toolingLimiter: new ToolingRateLimiter({ clock }),
+    toolingLimiter: new ToolingRateLimiter({ clock }), integrationStatus,
     toolingLookupLimiter: new SlidingRateLimiter({ clock, policy: { windowMs: 60000, max: 600 }, scope: 'authentication-peer' }),
     toolingChecks: 0 }) };
 }
@@ -100,7 +100,8 @@ function createHandler(deps) {
         return response.end(page ? toolingPage
           .replace('TOOLING_WRITE_ALLOWED', String(authority.capabilities.includes('TOOLING_WRITE')))
           .replace('TOOLING_ACTIVE_TENANT', encodeURIComponent(authority.tenantId))
-          .replace('ATTACHMENT_WRITE_ALLOWED', String(authority.capabilities.includes('ATTACHMENT_WRITE'))) : styles ? toolingStyles : toolingClient);
+           .replace('ATTACHMENT_WRITE_ALLOWED', String(authority.capabilities.includes('ATTACHMENT_WRITE')))
+          .replace('ATTACHMENT_UPLOAD_DISABLED', String(deps.integrationStatus?.s3 === 'DISABLED')) : styles ? toolingStyles : toolingClient);
       }
       if (deps.workOrders && (url.pathname === '/api/work-orders' || url.pathname.startsWith('/api/work-orders/') ||
           url.pathname === '/work-orders' || url.pathname === '/work-order-client.js' || url.pathname === '/work-order.css')) {
@@ -241,6 +242,7 @@ async function protectedRequest(request, response, deps, url, requestId) {
       await deps.sessions.validateCsrf(record, request.headers['x-atlas-csrf']);
     }
     const scope = await authorize(deps, record, descriptor.operation, descriptor.capability);
+    if (descriptor.unavailable) throw errors.integrationDisabled(descriptor.unavailable);
     const context = Object.freeze({ ...scope, correlationId: requestId, authenticatedAt: record.authenticatedAt, sessionReference: record.id });
     const input = descriptor.binary ? await binaryBody(request, descriptor.maxBytes) : descriptor.body === false ? {} : await jsonBody(request);
     const data = await descriptor.execute(context, input, url, request);
@@ -277,7 +279,10 @@ async function authorize(deps, record, operation, requiredCapability) {
 async function ready(response, deps) {
   if (!deps.readiness?.readiness) return sendJson(response, 503, { status: 'NOT_READY', reason: 'DEPENDENCY_UNAVAILABLE' });
   const result = await deps.readiness.readiness();
-  return sendJson(response, result.status === 'READY' ? 200 : 503, result.status === 'READY' ? { status: 'READY' } : { status: 'NOT_READY', reason: 'DEPENDENCY_UNAVAILABLE' });
+  return sendJson(response, result.status === 'READY' ? 200 : 503, {
+    ...(result.status === 'READY' ? { status: 'READY' } : { status: 'NOT_READY', reason: 'DEPENDENCY_UNAVAILABLE' }),
+    ...(deps.integrationStatus ? { integrations: deps.integrationStatus } : {})
+  });
 }
 async function resolveSession(request, deps, allowPending = false) { return deps.sessions.resolve(parseCookies(request.headers.cookie)[SESSION_COOKIE] || '', { allowPending }); }
 function requireOrigin(request, config) { const origin = request.headers.origin || request.headers.referer?.replace(/^(https:\/\/[^/]+).*$/, '$1'); if (origin !== config.origin) throw errors.csrf(); }
@@ -286,7 +291,7 @@ function remoteKey(request) { return String(request.socket.remoteAddress || 'unk
 function clearSession(response, config) { response.setHeader('Set-Cookie', cookie(SESSION_COOKIE, '', { secure: config.production, maxAge: 0 })); }
 function setHeaders(response, config) { for (const [key, value] of Object.entries(securityHeaders(config))) response.setHeader(key, value); }
 function sendJson(response, status, value) { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(value)); }
-function stateFor(code) { return ({ UNAUTHENTICATED: 'SIGNED_OUT', SESSION_EXPIRED: 'SESSION_EXPIRED', SESSION_REVOKED: 'SESSION_EXPIRED', INVALID_CSRF: 'AUTHENTICATION_FAILED', PROVIDER_UNAVAILABLE: 'PROVIDER_TEMPORARILY_UNAVAILABLE', ENTITLEMENT_UNAVAILABLE: 'ACCESS_UNAVAILABLE', PERSISTENCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE', SCHEMA_INCOMPATIBLE: 'ACCESS_UNAVAILABLE', FORBIDDEN: 'ACCESS_UNAVAILABLE', NOT_FOUND: 'UNSUPPORTED_ROUTE', CONFLICT: 'ACTIONABLE_ERROR', INVALID_REQUEST: 'ACTIONABLE_ERROR' }[code] || 'ACTIONABLE_ERROR'); }
+function stateFor(code) { return ({ UNAUTHENTICATED: 'SIGNED_OUT', SESSION_EXPIRED: 'SESSION_EXPIRED', SESSION_REVOKED: 'SESSION_EXPIRED', INVALID_CSRF: 'AUTHENTICATION_FAILED', PROVIDER_UNAVAILABLE: 'PROVIDER_TEMPORARILY_UNAVAILABLE', ENTITLEMENT_UNAVAILABLE: 'ACCESS_UNAVAILABLE', PERSISTENCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE', S3_DISABLED: 'S3_DISABLED', AI_DISABLED: 'AI_DISABLED', SCHEMA_INCOMPATIBLE: 'ACCESS_UNAVAILABLE', FORBIDDEN: 'ACCESS_UNAVAILABLE', NOT_FOUND: 'UNSUPPORTED_ROUTE', CONFLICT: 'ACTIONABLE_ERROR', INVALID_REQUEST: 'ACTIONABLE_ERROR' }[code] || 'ACTIONABLE_ERROR'); }
 async function jsonBody(request) {
   const chunks = []; let size = 0;
   for await (const chunk of request) { size += chunk.length; if (size > MAX_BODY) throw errors.invalidInput(); chunks.push(chunk); }

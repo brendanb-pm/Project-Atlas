@@ -9,19 +9,17 @@ try {
   const { settings, database, origin } = await configuration('APPLICATION');
   const provider = { ...settings.oidc, enabled: true, clientSecret: await secret('oidc-client-secret'),
     redirectUri: origin + '/auth/callback', scopes: ['openid'], allowPersonalAccounts: false };
-  if (!settings.storageBucket?.startsWith('atlas-mos140c-acceptance-')) {
-    throw new Error('Dedicated provider configuration required');
-  }
   const { storageGateway, aiGateway } = await createGateways(settings);
-  const storage = new ObjectStorageRouter({ provider: 'S3', adapters: {
+  const storage = storageGateway && new ObjectStorageRouter({ provider: 'S3', adapters: {
     S3: new S3ObjectStorageAdapter({ gateway: storageGateway, bucket: settings.storageBucket })
   } });
-  const aiProvider = new ServerAiProviderAdapter({ ...settings.ai, gateway: aiGateway });
+  const aiProvider = aiGateway && new ServerAiProviderAdapter({ ...settings.ai, gateway: aiGateway });
   const runtime = await createAuthenticatedTenantRuntime({
     edgeConfig: { environment: 'production', origin, allowedRoutes: ['tooling'],
       sessionStoreKind: 'postgresql', providers: { [provider.id]: provider } },
     oidcProviders: { [provider.id]: new OidcProvider(provider) },
     database, secretProvider: { getSecret: secret }, storage, aiProvider,
+    integrations: { s3Enabled: storageGateway !== null, aiEnabled: aiGateway !== null },
     entitlement: async ({ tenantId }) => tenants.includes(tenantId),
     log: (entry) => console.log(JSON.stringify(entry))
   });
