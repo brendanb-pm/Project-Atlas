@@ -2,23 +2,11 @@
 
 ## Authorization and placement
 
-Initial activation in the existing synthetic acceptance resource group. On 2026-11-27 Azure Portal showed zero group resources, a $75 monthly budget with $0.00 reported spend, and $200 in trial credits. The budget sends alerts. Verify credit expiry and meter eligibility before submitting a deployment.
+The approved persistent synthetic acceptance host is `atlas-mos140c-vm` in `rg-atlas-mos140c-acceptance`, West US 2. The non-zonal `Standard_D2als_v6` has 2 vCPUs and 4 GiB RAM. Azure provisioned Canonical Ubuntu Server 24.04 LTS x64 Gen2 image `24.04.202611170`, a 64 GiB Standard SSD OS disk, a separate 32 GiB Standard SSD PostgreSQL disk at LUN 0, and a static public IPv4. The approved Azure operating envelope is $125/month. The historical $75 budget sends alerts. Review actual meters and trial eligibility in Azure Cost Management.
 
-Candidate: West US 2, Ubuntu Server 24.04 LTS x64 Gen2, `Standard_B2als_v2` (2 vCPU, 4 GiB), non-zonal. The size picker listed $27.45 per month and **Insufficient quota - family limit**, so placement is **BLOCKED**. West US 2 managed PostgreSQL was previously denied for this subscription. West US 3 and Central US managed PostgreSQL were previously selectable without a qualified corresponding 4 GiB VM. Keep the single-VM design limited to synthetic acceptance.
+The portal quoted $58.69/month for VM compute. Adding planning allowances of $4.80 for the OS disk, $2.40 for the PostgreSQL disk and $3.65 for the public IPv4 gives $69.54/month before egress, disk transactions, taxes and credits. S3, AI and off-VM backup charges require separate approval.
 
-| Planning cost before credits | Estimate |
-|---|---:|
-| VM compute | $27.45 per 730 hours / $0.0376 per hour |
-| OS disk, 64 GiB E6 Standard SSD LRS | $4.80/month allowance |
-| PostgreSQL disk, 32 GiB E4 Standard SSD LRS | $2.40/month allowance |
-| Standard static IPv4 | $3.65/month allowance |
-| Fixed baseline retained for 730 hours | $38.30/month |
-| 24 or 72 hours with all fixed meters prorated | $1.26 / $3.78 |
-| 24 or 72 compute hours with disks and IPv4 retained all month | $11.75 / $13.56 |
-
-Disk figures are planning allowances. Confirm actual disk meters, transactions, egress, encrypted off-VM backup destination charges, and taxes before approval. External S3 and AI are separate, with provider, quotas, rates and maximum spend to be identified by the service owner. Nothing in this estimate authorizes resources or charges.
-
-Request one scoped authorization once the SKU is selectable. Use an initial 24-hour window with an explicit stop time, the specified group, the exact SSH source IPv4 /32, a dedicated DNS A record for `atlas-acceptance.greyfirsystems.com`, and approved Entra synthetic users and stable verified OIDC subjects. Approve least-privilege Atlas permissions for two tooling operators in one tenant, a second-tenant operator, a reader, and a limited work-order role. Confirm a dedicated S3 bucket and scoped credentials, an approved AI endpoint/model, an encrypted backup destination and the secure host access and secret handoff. The existing two-user seed supports the basic fixture. Provision the broader approved membership matrix separately before live acceptance.
+Keep SSH limited to the approved operator IPv4 /32. Verify the guest SSH host key through the authenticated Azure control plane before connecting. Keep the dedicated DNS name and qualified synthetic role matrix. Use real Entra subjects for hosted identity binding. Apply the unchanged migration ledger separately when the subjects are unavailable, then use the approved idempotent seed only after verifying the real bindings.
 
 ## Deployment sequence after approval
 
@@ -45,4 +33,4 @@ Request one scoped authorization once the SKU is selectable. Use an initial 24-h
 
 Use a restricted `pg_dump` archive and separately record role definitions, ownership and grants without role passwords. Encrypt the backup before transfer to the approved off-VM destination. Reproduce privileges and new secret bindings on a fresh isolated restore target, check migration IDs and checksums, role ownership, grants and authenticated runtime behavior, and record recovery time. Never restore over the active acceptance database. On failure stop ingress and application, retain verified volumes and sanitized evidence, and avoid down-migrations. Roll back only to an artifact compatible with the current ledger.
 
-Before the approved stop time, stop ingress and the Compose project, then deallocate the verified acceptance VM in Portal if continued running is outside the approval. Read back its status and report any charges retained for disks, backups or IPv4. Preserve data, DNS and resources unless cleanup is separately authorized. If deletion is approved, inventory and remove only the reviewed acceptance resources and verify residual disks, IPs, backups and external fixtures separately.
+Keep the authorized acceptance VM running. On an approved shutdown, stop ingress and the Compose project, read back the VM status, and account for retained disk, backup and IPv4 charges. Preserve data, DNS and resources unless cleanup is separately authorized. If deletion is approved, inventory and remove only the reviewed acceptance resources and verify residual disks, IPs, backups and external fixtures separately.
